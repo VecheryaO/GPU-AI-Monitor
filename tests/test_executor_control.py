@@ -145,11 +145,11 @@ class ForceTests(unittest.IsolatedAsyncioTestCase):
         rows=[dict(job_id='up',upstream_id='chosen',dispatch_status='running',comfyui=f'http://127.0.0.1:{self.port}'),
               dict(job_id='waiting',dispatch_status='waiting',comfyui=f'http://127.0.0.1:{self.port}'),
               dict(job_id='other',upstream_id='other',dispatch_status='running',comfyui='http://127.0.0.1:1234')]
-        for row in rows:(jobs/(row['job_id']+'.json')).write_text(json.dumps(row))
+        for row in rows:(jobs/(row['job_id']+'.json')).write_text(json.dumps(row),encoding='utf-8')
         plan=await (await self.preview()).json();self.assertEqual((await self.execute(plan['token'])).status,200)
-        self.assertEqual(json.loads((jobs/'up.json').read_text())['dispatch_status'],'cancelled')
-        self.assertEqual(json.loads((jobs/'waiting.json').read_text())['dispatch_status'],'waiting')
-        self.assertEqual(json.loads((jobs/'other.json').read_text())['dispatch_status'],'running')
+        self.assertEqual(json.loads((jobs/'up.json').read_text(encoding='utf-8'))['dispatch_status'],'cancelled')
+        self.assertEqual(json.loads((jobs/'waiting.json').read_text(encoding='utf-8'))['dispatch_status'],'waiting')
+        self.assertEqual(json.loads((jobs/'other.json').read_text(encoding='utf-8'))['dispatch_status'],'running')
 
 
 @unittest.skipUnless(os.name=='nt','Windows singleton lock')
