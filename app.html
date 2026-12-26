@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>GPU Monitor AI</title><link rel="stylesheet" href="/app.css"><script defer src="/app.js"></script></head>
+<body>
+<a class="skip" href="#main">Перейти к содержимому</a>
+<aside class="sidebar">
+  <div class="brand"><span class="brand-icon" aria-hidden="true">&#xE950;</span><div>GPU Monitor AI<small>Локальная ИИ-станция</small></div></div>
+  <nav aria-label="Основная навигация">
+    <button class="nav active" data-page="overview" aria-current="page"><span aria-hidden="true">&#xE80F;</span><span>Обзор</span></button>
+    <button class="nav" data-page="windows"><span aria-hidden="true">&#xE770;</span><span>Работа Windows</span></button>
+    <button class="nav" data-page="history"><span aria-hidden="true">&#xE81C;</span><span>История задач</span></button>
+    <button class="nav" data-page="energy"><span aria-hidden="true">&#xE945;</span><span>Энергия</span></button>
+    <button class="nav" data-page="events"><span aria-hidden="true">&#xE7E7;</span><span>События</span><b id="eventBadge" class="count"></b></button>
+    <button class="nav" data-page="sessions"><span aria-hidden="true">&#xE8F1;</span><span>Сессии</span></button>
+    <div class="nav-spacer"></div>
+    <button class="nav" data-page="settings"><span aria-hidden="true">&#xE713;</span><span>Настройки</span></button>
+  </nav>
+  <div class="sidebar-bottom"><span class="status-dot" id="sideDot"></span><span id="sideStatus">Подключение</span><small>Версия @APP_VERSION@ · Только на этом ПК</small></div>
+</aside>
+<main id="main" tabindex="-1">
+  <header class="page-header"><div><div class="eyebrow" id="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h1 id="pageTitle">Обзор</h1><p id="pageSubtitle">Ресурсы, генерации и состояние вашей станции.</p></div><div class="toolbar"><span id="updated" role="status">Подключение…</span><button id="refresh" class="icon-button" title="Обновить" aria-label="Обновить">&#xE72C;</button></div></header>
+  <div id="connection" class="notice hidden" role="alert"></div>
+  <div id="sessionBanner" class="notice hidden"><span id="sessionMessage"></span> <button id="returnLive">Вернуться к текущим данным</button></div>
+  <section id="sessions" class="page hidden"><div class="panel"><div class="panel-heading"><div><h2>Сохранённые сессии</h2><p>Это архив запусков. Остановка активных задач находится в «Обзор → Очередь CUDA FIFO». Автосохранение — каждую минуту.</p></div></div><div id="sessionList"></div></div><p class="footnote">Снимки сессий сохраняются на этом компьютере. Графики доступны за последние 90 дней.</p></section>
+  <section id="overview" class="page">
+    <div class="section-toolbar"><h2 id="gpuName">Видеокарта</h2><select id="gpuSelect" aria-label="Выбрать видеокарту"></select></div>
+    <div class="metrics" id="metrics"></div>
+    <div class="panel month-overview" id="monthOverview"><p>Восстанавливаем сводку за месяц…</p></div>
+    <div class="panel queue-panel"><div class="panel-heading"><div><h2>Очередь CUDA FIFO <span class="count" id="queueCount">0</span></h2><p>Задания ИИ: изображения, видео, музыка, 3D и другие исполнители</p></div><span class="tag" id="runningCount">Ожидание данных</span></div><div id="sourceSetup" class="setup-row hidden"><div><strong>Подключите ComfyUI</strong><p>Укажите локальный порт, чтобы видеть задания и их историю. Для мониторинга GPU это необязательно.</p></div><button id="setupPorts">Настроить</button></div><div id="queue"></div><div id="residentModels"></div></div>
+    <div class="overview-grid">
+      <div class="panel"><div class="panel-heading"><div><h2>Активность GPU</h2><p id="chartSubtitle">Загрузка за последний час</p></div><select id="chartRange" aria-label="Период графика"><option value="3600">Час</option><option value="86400">Сутки</option><option value="604800">Неделя</option></select></div><div class="chart-tabs" aria-label="Показатель графика"><button class="selected" data-metric="load">Загрузка</button><button data-metric="memory_used">VRAM</button><button data-metric="temperature">Температура</button><button data-metric="power">Мощность</button></div><div id="chart" class="chart" aria-live="off"></div><div class="chart-footer"><span id="chartStats">Ожидание измерений</span><a id="exportMetrics" href="/api/export">Экспорт CSV</a></div></div>
+      <div class="panel"><div class="panel-heading"><div><h2>Состояние станции</h2><p>Сервисы и системные ресурсы</p></div></div><div id="services"></div><div id="host" class="host-metrics"></div></div>
+    </div>
+    <div class="panel"><div class="panel-heading"><div><h2>ИИ-исполнители GPU</h2><p>Распознанные локальные процессы ИИ · обновление раз в 10 секунд · модель может занимать память без активного задания</p></div></div><div id="processes"></div></div>
+  </section>
+  <section id="history" class="page hidden">
+    <div class="filters"><label class="search"><span aria-hidden="true">&#xE721;</span><input id="jobSearch" type="search" placeholder="Модель, автор или имя задания" aria-label="Найти задачу"></label><select id="jobStatus" aria-label="Статус задачи"><option value="">Все статусы</option><option value="completed">Готово</option><option value="error">Ошибка</option><option value="cancelled">Отменено</option><option value="running">Выполняется</option><option value="waiting">В очереди</option></select><select id="jobPort" aria-label="Сервис"><option value="">Все сервисы</option></select><label class="date-filter">С <input id="jobFrom" type="date"></label><label class="date-filter">По <input id="jobTo" type="date"></label><a class="button" id="exportJobs" href="/api/export?type=jobs">Экспорт CSV</a></div>
+    <div class="panel"><div id="jobTable"></div><div class="pagination"><span id="jobTotal"></span><div><button id="prevJobs">Назад</button><button id="nextJobs">Далее</button></div></div></div>
+    <p class="footnote">История сохраняется локально. При первом подключении импортируется до 1000 последних записей каждого ComfyUI и доступный архив CUDA FIFO.</p>
+  </section>
+  <section id="energy" class="page hidden"><div class="section-toolbar"><h2>Итоги по всем сессиям</h2><label>Месяц <input id="energyMonth" type="month" aria-label="Месяц учёта энергии"></label></div><div class="metrics energy-metrics" id="energyMetrics"></div><div class="notice" id="energyCoverage"></div><div class="panel"><div class="panel-heading"><div><h2>Расход по дням</h2><p>Все видеокарты · московские сутки</p></div><span class="tag">Измеренная энергия</span></div><div id="energyChart" class="energy-bars"></div><div id="energyTable"></div></div></section>
+  <section id="events" class="page hidden"><div class="panel"><div class="panel-heading"><div><h2>Журнал остановок</h2><p>Запрос, ответ исполнителя и итог · сохраняется между запусками</p></div></div><div id="actionList"></div></div><div class="panel"><div class="panel-heading"><div><h2>Лента событий</h2><p>Завершения задач, изменения связи и предупреждения</p></div></div><div id="eventList"></div></div></section>
+  <section id="windows" class="page hidden"><div class="panel"><div class="panel-heading"><div><h2>NVIDIA Overlay</h2><p id="overlayStatus" role="status">Проверяем…</p></div><button id="closeOverlay" disabled>Закрыть NVIDIA Overlay…</button></div><p class="footnote">Завершает оверлей, включая запись и мгновенный повтор. NVIDIA App может запустить его снова.</p></div>
+    <div class="panel"><div class="panel-heading"><div><h2>Разгрузить RTX через iGPU</h2><p>Предпочтение GPU для окна монитора и выбранных обычных приложений</p></div><button id="refreshDesktop">Проверить GPU</button></div>
+      <div id="desktopGpu">Проверяем встроенную графику…</div>
+      <div class="settings-actions"><button id="applyIgpu" class="primary" disabled>Применить</button><button id="undoIgpu" title="Подготовить возврат исходных настроек; изменения только после Применить">Исходные настройки</button><button id="openGraphics">Графика Windows…</button><button id="restartMonitorWindow">Перезапустить окно монитора</button></div><p id="igpuResult" role="status">Выберите GPU переключателями и нажмите «Применить».</p><div id="gpuApps"></div>
+      <p class="footnote">Изменяется предпочтение приложений, а не кабель или GPU вычислений. ComfyUI, Python, CUDA и драйвер NVIDIA не изменяются. Уже запущенным обычным приложениям нужен перезапуск; автоматически они не закрываются. Вывод экрана остаётся на подключённой видеокарте, поэтому её память может освободиться лишь частично.</p>
+    </div>
+    <div class="metrics" id="windowsMetrics"></div>
+    <div class="panel"><div class="panel-heading"><div><h2>Обычные процессы Windows</h2><p>CPU и память · автообновление раз в 5 секунд</p></div><div class="memory-toolbar"><input id="windowsSearch" type="search" aria-label="Найти процесс Windows" placeholder="Процесс или PID"><select id="windowsSort" aria-label="Сортировка процессов"><option value="cpu">По CPU</option><option value="ram">По RAM</option></select></div></div><div id="windowsProcesses"></div><button id="windowsAll">Показать все процессы</button><p id="windowsNote" class="footnote"></p></div>
+    <div class="panel"><h2>Диски</h2><div id="windowsVolumes"></div></div>
+  </section>
+  <section id="settings" class="page hidden">
+    <form id="settingsForm">
+      <h2 class="group-title">Персонализация</h2>
+      <div class="setting-row"><div><strong>Тема приложения</strong><p>Подстраивается под Windows или задаётся вручную</p></div><select name="theme"><option value="system">Как в системе</option><option value="dark">Тёмная</option><option value="light">Светлая</option></select></div>
+      <div class="setting-row"><div><strong>Уведомления</strong><p>Завершения, ошибки и предупреждения в Windows</p></div><label class="switch"><input name="notifications" type="checkbox"><span>Включены</span></label></div>
+      <div class="setting-row"><div><strong>Тихий режим</strong><p>События сохраняются без всплывающих уведомлений</p></div><label class="switch"><input name="quiet" type="checkbox"><span>Включён</span></label></div>
+      <div class="setting-row native-setting hidden"><div><strong>Запуск вместе с Windows</strong><p>Сборщик начинает учёт после входа в систему</p></div><label class="switch"><input id="autostart" type="checkbox"><span>Включён</span></label></div>
+      <div class="setting-row native-setting hidden"><div><strong>Поверх других окон</strong><p>Удобно при наблюдении за генерацией</p></div><label class="switch"><input id="alwaysOnTop" type="checkbox"><span>Включено</span></label></div>
+      <h2 class="group-title">Источники данных</h2>
+      <div class="setting-row"><div><strong>Архив CUDA FIFO</strong><p>Каталог с папкой jobs; очередь ComfyUI доступна независимо</p></div><input name="bionic_path" type="text" placeholder="Не подключён"></div>
+      <div class="setting-row"><div><strong>Порты ComfyUI</strong><p>Через запятую. Оставьте пустым, чтобы отключить опрос.</p></div><input name="ports" type="text" placeholder="Например, 8188"></div>
+      <div class="setting-row"><div><strong>Каталог результатов</strong><p>Для измерения свободного места на диске</p></div><input name="output_path" type="text" placeholder="Диск данных монитора"></div>
+      <div class="setting-row"><div><strong>Интервал измерений</strong><p>От 1 до 30 секунд</p></div><input name="interval" type="number" min="1" max="30" step="1" required></div>
+      <h2 class="group-title">Контроль задач</h2><div class="setting-row"><div><strong>Порог отсутствия активности</strong><p>Секунды простоя GPU при активной задаче. С GPU Monitor AI Bridge также учитываются изменения шагов. По умолчанию — 300 секунд.</p></div><input name="stall_seconds" type="number" min="60" max="7200" step="1" required></div>
+      <h2 class="group-title">Энергия и предупреждения</h2>
+      <div class="setting-row"><div><strong>Тариф за кВт·ч</strong><p>Пустое поле отключает расчёт стоимости. Дни считаются по Москве (UTC+3).</p></div><input name="tariff" type="number" min="0" max="100000" step="0.0001" placeholder="Не задан"></div>
+      <div class="setting-row"><div><strong>Валюта</strong><p>Обозначение рядом со стоимостью</p></div><input name="currency" maxlength="8" required></div>
+      <div class="setting-row"><div><strong>Тариф действует до</strong><p>Напомним об истечении срока в приложении</p></div><input name="tariff_until" type="date"></div>
+      <div class="setting-row"><div><strong>Порог температуры GPU</strong><p>Настраиваемый порог предупреждения, °C</p></div><input name="temperature_threshold" type="number" min="30" max="120" required></div>
+      <div class="setting-row"><div><strong>Порог занятой VRAM</strong><p>Процент от общего объёма</p></div><input name="vram_threshold" type="number" min="1" max="100" required></div>
+      <div class="setting-row"><div><strong>Длительность превышения</strong><p>Секунды до первого предупреждения</p></div><input name="alert_duration" type="number" min="5" max="3600" required></div>
+      <div class="settings-actions"><button class="primary" type="submit">Сохранить настройки</button><span id="saveStatus" role="status"></span></div>
+    </form>
+    <h2 class="group-title">О приложении</h2><div class="panel about"><strong>GPU Monitor AI @APP_VERSION@ · Бесплатно</strong><p>История хранится на этом компьютере. Остановка переданных задач доступна из карточки задачи через адресную отмену ComfyUI.</p><p>Точный прогресс доступен при подключённом GPU Monitor AI Bridge. Без него отображаются состояние очереди и время наблюдения.</p><a class="button" href="/api/diagnostic">Сохранить диагностику</a> <a class="button" href="/api/backup">Резервная копия данных</a><p class="footnote">Для отчёта об ошибке используйте диагностику без промптов и путей. Резервная копия содержит личные данные, включая историю, графы и промпты. Не прикладывайте её к публичным обращениям.</p></div>
+  </section>
+  <footer>GPU Monitor AI <span>@APP_VERSION@</span> <span>·</span> <span id="footerStatus">Локальный мониторинг</span></footer>
+</main>
+<dialog id="overlayDialog" aria-labelledby="overlayTitle"><h2 id="overlayTitle">Закрыть NVIDIA Overlay?</h2><p>Оверлей и текущая запись / мгновенный повтор будут остановлены.</p><p id="overlayError" role="alert"></p><div class="stop-actions"><button id="cancelOverlay">Отмена</button><button id="confirmOverlay" class="danger-button">Закрыть оверлей</button></div></dialog>
+<dialog id="jobDialog"><div class="dialog-heading"><h2>Задание</h2><button id="closeDialog" class="icon-button" aria-label="Закрыть">&#xE711;</button></div><div id="jobDetail"></div></dialog>
+<dialog id="stopDialog" aria-labelledby="stopTitle"><h2 id="stopTitle">Остановить задачу?</h2><p id="stopDescription"></p><p id="stopError" role="alert" class="bad-text"></p><div class="stop-actions"><button id="cancelStop">Продолжить выполнение</button><button id="confirmStop" class="danger-button">Остановить задачу</button></div></dialog>
+<dialog id="memoryDialog" aria-labelledby="memoryTitle"><div class="dialog-heading"><h2 id="memoryTitle">Память по процессам</h2><button id="closeMemory" class="icon-button" aria-label="Закрыть детализацию памяти">&#xE711;</button></div><p id="memoryInfo"></p><p id="memoryIssue" role="status"></p><div class="memory-toolbar"><div class="chart-tabs"><button data-memory-mode="gpu">Видеопамять</button><button data-memory-mode="ram">RAM</button></div><input id="memorySearch" type="search" placeholder="Имя процесса или PID" aria-label="Найти процесс"></div><div id="memoryTable"></div><div class="pagination"><span id="memoryCount"></span><button id="memoryAll">Показать все</button></div><p class="footnote">Обновление каждые 10 секунд. Сумма по процессам может отличаться от общей занятой памяти: есть общие страницы, память драйвера, ядра и кэш. Отсутствие доступа отмечено как «Недоступно».</p></dialog>
+<dialog id="executorDialog" aria-labelledby="executorTitle"><h2 id="executorTitle"></h2><p id="executorDescription"></p><p id="executorAffected"></p><p id="executorError" role="alert" class="bad-text"></p><div class="stop-actions"><button id="cancelExecutor">Отмена</button><button id="executeExecutor" class="danger-button">Подтвердить</button></div></dialog>
+</body></html>
