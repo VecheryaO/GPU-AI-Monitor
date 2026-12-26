@@ -32,7 +32,7 @@ def main():
         check((manifest['version'],manifest['channel'])==(VERSION,CHANNEL),'Wrong release channel')
         members=manifest['files']
         check({n[len(prefix):] for n in names}==set(members)|{'manifest.json'},'Unexpected payload')
-        required={'desktop/GPU-Monitor.exe','desktop/WebView2-LICENSE.txt','desktop/WebView2-NOTICE.txt',
+        required={'LICENSE','THIRD_PARTY.md','desktop/GPU-Monitor.exe','desktop/WebView2-LICENSE.txt','desktop/WebView2-NOTICE.txt',
                   'runtime/LICENSE.txt','runtime/pythonw.exe','runtime/python313.zip','service.py',
                   'version.py','app.html','assets/app.js','assets/app.css','nvidia_overlay.py','PRIVACY.md'}
         check(required<=set(members),'Missing components')

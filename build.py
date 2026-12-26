@@ -73,14 +73,13 @@ def build(python_root):
         'service.py','monitor.py','storage.py','energy.py','energy_history.py','process_memory.py',
         'bionic_control.py','executor_control.py','desktop_gpu.py','windows_work.py','nvidia_overlay.py',
         'gpu_preferences.py','queue_jobs.py','job_control.py','ai_processes.py','data_paths.py','version.py',
-        'app.html','README.md','docs/overview.png','CHANGELOG.md','RELEASE-1.3.md','THIRD_PARTY.md','PRIVACY.md',
+        'app.html','README.md','docs/overview.png','CHANGELOG.md','RELEASE-1.3.md','LICENSE','THIRD_PARTY.md','PRIVACY.md',
         'assets/app.js','assets/app.css','assets/app-icon.svg','integrations/gpu_monitor_bridge.py',
         'integrations/bionic/install.py','integrations/bionic/bionic_control.py','integrations/bionic/fifo_process.py',
     )
     for name in files:
         (target/name).parent.mkdir(parents=True,exist_ok=True)
         copy_file(ROOT/name,target/name)
-    if (ROOT/'LICENSE').exists():copy_file(ROOT/'LICENSE',target/'LICENSE')
     compiler=Path('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe')
     references=['System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','System.IO.Compression.dll',
                 str(desktop/'Microsoft.Web.WebView2.Core.dll'),str(desktop/'Microsoft.Web.WebView2.WinForms.dll')]
