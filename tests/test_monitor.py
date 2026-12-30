@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import json
 import io
 import sqlite3
@@ -145,6 +146,56 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.m.loop=idle
         self.client=TestClient(TestServer(make_app(self.m)));await self.client.start_server()
     async def asyncTearDown(self): await self.client.close();self.tmp.cleanup()
+    async def test_archive_work_does_not_block_status(self):
+        for method,path in [('backup_bytes','/api/backup'),('points','/api/history?start=0&end=100')]:
+            entered=threading.Event()
+            release=threading.Event()
+            original=getattr(Store,method)
+            def blocked(store,*args):
+                entered.set()
+                if not release.wait(5):raise AssertionError('Status blocked by archive')
+                return original(store,*args)
+            with patch.object(Store,method,blocked):
+                request=asyncio.ensure_future(self.client.get(path))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,3))
+                    status=await asyncio.wait_for(self.client.get('/api/status'),2)
+                    self.assertEqual((await status.json())['app_id'],APP_ID)
+                    self.assertFalse(request.done())
+                finally:
+                    release.set()
+                    result=await request
+                    await result.read()
+                self.assertEqual(result.status,200)
+
+    async def test_prune_separates_gpus_and_keeps_incomplete_minutes(self):
+        db=self.m.store
+        for ts in (0,2,1798,1800,1802,1860,1862):
+            db.sample(ts,[dict(uuid='a',power=ts),dict(uuid='b',power=100)])
+        await db.maintain(7*86400+1875)
+        self.assertEqual(db.db.execute('SELECT count(*) FROM samples').fetchone()[0],4)
+        self.assertEqual(db.db.execute('SELECT count(*) FROM minutes').fetchone()[0],6)
+        self.assertEqual([v['power'] for v in db.points(0,1859,'a',5000)],[1,1798,1801])
+        self.assertEqual([v['power'] for v in db.points(0,1859,'b',5000)],[100]*3)
+
+    async def test_reader_sees_one_snapshot_across_compaction(self):
+        store=self.m.store
+        store.sample(60,[dict(uuid='a',power=100)])
+        loop=asyncio.get_running_loop()
+        def read(other):
+            count=other.db.execute('SELECT count(*) FROM minutes').fetchone()[0]
+            asyncio.run_coroutine_threadsafe(store.maintain(8*86400),loop).result(5)
+            return count+other.db.execute('SELECT count(*) FROM samples').fetchone()[0]
+        self.assertEqual(await store.offload(read),1)
+        self.assertEqual(store.db.execute('SELECT count(*) FROM minutes').fetchone()[0],1)
+
+    async def test_status_age_uses_live_monotonic_clock(self):
+        self.m.cache['updated']=time.time()+3600
+        self.m.live_sample=time.monotonic()-2
+        status=await (await self.client.get('/api/status')).json()
+        self.assertGreaterEqual(status['sample_age_seconds'],2)
+        self.assertLess(status['sample_age_seconds'],10)
+
     async def test_optional_sources_and_no_invented_cost(self):
         headers={'X-GPU-Monitor':'1'}
         config=await (await self.client.get('/api/settings')).json()

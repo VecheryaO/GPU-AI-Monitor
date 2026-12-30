@@ -1,5 +1,7 @@
 """Process RAM and Windows GPU memory accounting (all adapters, read only)."""
 import ctypes
+from ctypes import wintypes as w
+from functools import lru_cache
 import os
 import re
 import time
@@ -48,15 +50,21 @@ def aggregate_gpu_instances(counters):
     return result
 
 
-def windows_gpu_memory():
-    if os.name!='nt': return {},'Учёт видеопамяти процессов доступен в Windows.'
-    from ctypes import wintypes as w
-    class ValueUnion(ctypes.Union):
-        _fields_=[('large',ctypes.c_longlong),('double',ctypes.c_double)]
-    class CounterValue(ctypes.Structure):
-        _fields_=[('status',w.DWORD),('value',ValueUnion)]
-    class Item(ctypes.Structure):
-        _fields_=[('name',w.LPWSTR),('value',CounterValue)]
+# ctypes keeps pointer types alive. Defining these classes on each poll
+# would retain a new Item, CounterValue and ValueUnion every ten seconds.
+class ValueUnion(ctypes.Union):
+    _fields_=[('large',ctypes.c_longlong),('double',ctypes.c_double)]
+
+class CounterValue(ctypes.Structure):
+    _fields_=[('status',w.DWORD),('value',ValueUnion)]
+
+class Item(ctypes.Structure):
+    _fields_=[('name',w.LPWSTR),('value',CounterValue)]
+
+ItemPointer=ctypes.POINTER(Item)
+
+@lru_cache(maxsize=1)
+def _pdh():
     pdh=ctypes.WinDLL('pdh.dll')
     signatures={
         'PdhOpenQueryW':([w.LPCWSTR,ctypes.c_size_t,ctypes.POINTER(ctypes.c_void_p)],w.DWORD),
@@ -66,6 +74,12 @@ def windows_gpu_memory():
         'PdhCloseQuery':([ctypes.c_void_p],w.DWORD)}
     for name,(args,result) in signatures.items():
         fn=getattr(pdh,name);fn.argtypes=args;fn.restype=result
+    return pdh
+
+
+def windows_gpu_memory():
+    if os.name!='nt': return {},'Учёт видеопамяти процессов доступен в Windows.'
+    pdh=_pdh()
     query=ctypes.c_void_p()
     if pdh.PdhOpenQueryW(None,0,ctypes.byref(query)): return {},'Счётчики памяти GPU недоступны.'
     try:
@@ -86,7 +100,7 @@ def windows_gpu_memory():
             buffer=ctypes.create_string_buffer(size.value)
             if pdh.PdhGetFormattedCounterArrayW(handle,0x400,ctypes.byref(size),ctypes.byref(count),buffer):
                 return {},'Не удалось прочитать детализацию памяти GPU.'
-            items=ctypes.cast(buffer,ctypes.POINTER(Item))
+            items=ctypes.cast(buffer,ItemPointer)
             counters[field]=[(items[i].name,int(items[i].value.value.large)) for i in range(count.value)
                              if items[i].value.status in (0,1)]
         return aggregate_gpu_instances(counters),None

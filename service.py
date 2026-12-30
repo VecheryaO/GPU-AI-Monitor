@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import contextlib
 import csv
+import hashlib
 from datetime import datetime
 import io
 import json
@@ -127,6 +128,10 @@ def describe(graph):
             if isinstance(inp.get(key),str) and inp[key] and not caption: caption=inp[key][:2000]
     return ', '.join(dict.fromkeys(models)) or 'ComfyUI',prefix,caption
 
+def fingerprint(record):
+    return hashlib.sha256(json.dumps(record,sort_keys=True,default=str).encode()).digest()
+
+
 class RecordIndex:
     def __init__(self): self.cache={}
     def read(self,root):
@@ -167,6 +172,7 @@ class Monitor:
         if previous:
             self.cache.update(previous['snapshot'],app_id=APP_ID,version=VERSION,channel=CHANNEL,restored_session=previous['id'])
         self.session_id=self.store.begin_session(); self.last_session_save=None
+        self.live_sample=None
         self.bridge_seq={}; self.bridge_current={}; self.conditions={}; self.alerted=set(); self.online={}
         self.last_history=0; self.last_processes=0; self.previous_active=None; self.imported={}; self.history_index={}; self.gpu_set=None
         self.activity={}; self.cancel_requests={}; self.cancel_lock=asyncio.Lock(); self.bionic_control_ready=False
@@ -487,11 +493,15 @@ class Monitor:
             if fifo and 'CONTROL_REVISION = 2' in (Path(self.settings['bionic_path'])/'queue_worker.py').read_text(encoding='utf-8') and (Path(self.settings['bionic_path'])/'fifo_process.py').is_file():self.bionic_revision=2
         except OSError:pass
         records=await asyncio.to_thread(self.index.read,self.settings['bionic_path']); lookup={}
-        for r in records:
+        imported={}
+        for i,r in enumerate(records):
+            if i and i%16==0:await asyncio.sleep(0)
             if r.get('upstream_id'): lookup[(str(r.get('comfyui','')).rsplit(':',1)[-1],r['upstream_id'])]=r
-            stamp=json.dumps(r,sort_keys=True,default=str)
+            stamp=fingerprint(r)
             if self.imported.get(r.get('job_id'))!=stamp:
-                self.store.job(self.record_job(r),notify=True); self.imported[r.get('job_id')]=stamp
+                self.store.job(self.record_job(r),notify=True)
+            imported[r.get('job_id')]=stamp
+        self.imported=imported
         records_by_key={'bionic:'+str(r.get('job_id')):r for r in records}
         for action in self.store.actions():
             if action['state'] not in ('sending','accepted','unknown'): continue
@@ -543,6 +553,7 @@ class Monitor:
                     if row['eta']: row['forecast']=dict(at=now,finish=now+row['eta']['median_seconds'],samples=row['eta']['samples'])
                     row=self.store.job(row); jobs.append(row); seen.add(row['key'])
         for r in records:
+            if r.get('dispatch_status') not in ACTIVE:continue
             row=self.record_job(r)
             if row['key'] not in seen and row['status'] in ACTIVE:
                 row.update(phase='Очередь CUDA FIFO',progress=None,eta=None,live_confirmed=False)
@@ -566,18 +577,22 @@ class Monitor:
         jobs.sort(key=lambda j:(0 if j['status'] in ('running','starting') else 1,j.get('created') or now))
         if now-self.last_history>=10:
             histories=await asyncio.gather(*(self.fetch(session,p,'/history?max_items=1000') if s['online'] else asyncio.sleep(0,result=None) for p,s in zip(ports,services)))
+            current_history={}
             for port,history in zip(ports,histories):
                 if isinstance(history,dict):
-                    for pid,entry in history.items():
+                    for i,(pid,entry) in enumerate(history.items()):
+                        if i and i%16==0:await asyncio.sleep(0)
                         if not isinstance(entry,dict): continue
-                        digest=json.dumps(entry,sort_keys=True,default=str)
+                        digest=fingerprint(entry)
                         cached=self.history_index.get((port,pid))
+                        current_history[(port,pid)]=(digest,cached[1] if cached and cached[0]==digest else now)
                         if cached and cached[0]==digest and now-cached[1]>35: continue
                         self.store.job(self.history_job(port,pid,entry,lookup),notify=True)
-                        self.history_index[(port,pid)]=(digest,cached[1] if cached and cached[0]==digest else now)
+            self.history_index=current_history
             self.last_history=now
         (gpus,gpu_error),host=await asyncio.gather(asyncio.to_thread(gpu_stats),asyncio.to_thread(host_stats,self.settings['output_path'] or str(self.data_dir)))
         sample_at=time.time()
+        sample_clock=time.monotonic()
         self.assess_activity(jobs,gpus,sample_at)
         # Confirm cancellation only after a successful queue read; an offline service
         # is not evidence that the task has stopped.
@@ -628,6 +643,7 @@ class Monitor:
                 process['port']=next((int(p) for p,spec in self.executors.profiles.items() if int(p) in ports and spec.get('pid')==process['pid'] and spec.get('created')==process['created']),None)
             self.cache['ai_executors']=ai;self.last_processes=now
         active_keys={j['key'] for j in jobs}
+        self.first_seen={k:v for k,v in self.first_seen.items() if k in active_keys}
         if self.previous_active and not active_keys: self.store.event('queue','Очередь свободна')
         self.previous_active=active_keys; self.check_thresholds(gpus,sample_at)
         jobs[:]=[j for j in jobs if j.get('status') in ACTIVE and self.forced_ports.get(int(j['port']) if str(j.get('port','')).isdigit() else 0,0)<=now]
@@ -637,6 +653,7 @@ class Monitor:
           bionic_control_ready=self.bionic_control_ready,cuda_fifo_revision=self.bionic_revision,actions=self.store.actions(),
           recent=self.store.jobs(status='completed',limit=5)['items'],events=self.store.events(),queue_eta=None,
           queue_eta_note='Общая FIFO и отдельные ComfyUI имеют разные расписания; время всей очереди не оценивается.')
+        self.live_sample=sample_clock
         self.cache.pop('restored_session',None)
         self.checkpoint()
         if len(self.bridge_current)>4000: self.bridge_current={k:v for k,v in self.bridge_current.items() if any(str(k[0])==str(j['port']) and k[1]==j.get('prompt_id') for j in jobs)}
@@ -682,7 +699,9 @@ class Monitor:
         async with ClientSession(timeout=ClientTimeout(total=2),trust_env=False) as session:
             while True:
                 started=time.monotonic()
-                try: await self.snapshot(session)
+                try:
+                    await self.snapshot(session)
+                    await self.store.maintain(time.time())
                 except Exception:
                     logging.exception('Snapshot failed'); self.cache['error']='Ошибка сбора данных. Подробности в диагностическом журнале.'
                 await asyncio.sleep(max(.1,self.settings['interval']-(time.monotonic()-started)))
@@ -716,7 +735,10 @@ def make_app(monitor,stop_event=None):
         return response
     app=web.Application(middlewares=[local_only],client_max_size=65536)
     async def index(r): return web.Response(text=(ROOT/'app.html').read_text(encoding='utf-8').replace('@APP_VERSION@',VERSION+('-'+CHANNEL if CHANNEL else '')),content_type='text/html')
-    async def status(r): return web.json_response(dict(monitor.cache,data_dir=str(monitor.data_dir.resolve())))
+    data_path=str(monitor.data_dir.resolve())
+    async def status(r):
+        age=time.monotonic()-monitor.live_sample if monitor.live_sample is not None else None
+        return web.json_response(dict(monitor.cache,data_dir=data_path,sample_age_seconds=age))
     async def sessions(r):
         return web.json_response(dict(items=monitor.store.sessions(),current=monitor.session_id))
     async def session(r):
@@ -819,10 +841,12 @@ def make_app(monitor,stop_event=None):
         if not math.isfinite(start) or not math.isfinite(end) or end<start or end-start>91*86400: raise ValueError('Допустим период до 90 дней')
         return start,end
     async def history(r):
-        start,end=bounds(r); return web.json_response(dict(start=start,end=end,points=monitor.store.points(start,end,r.query.get('gpu'))))
+        start,end=bounds(r)
+        points=await monitor.store.offload(Store.points,start,end,r.query.get('gpu'))
+        return web.json_response(dict(start=start,end=end,points=points))
     async def jobs(r):
         end=float(r.query.get('end',time.time()+1)); start=float(r.query.get('start',0)); limit=max(1,min(500,int(r.query.get('limit',100)))); offset=max(0,int(r.query.get('offset',0)))
-        return web.json_response(monitor.store.jobs(r.query.get('q','')[:200],r.query.get('status',''),r.query.get('port',''),start,end,limit,offset))
+        return web.json_response(await monitor.store.offload(Store.jobs,r.query.get('q','')[:200],r.query.get('status',''),r.query.get('port',''),start,end,limit,offset))
     async def actions(r):
         return web.json_response(dict(items=monitor.store.actions(r.query.get('key'))))
     async def energy(r):
@@ -831,21 +855,29 @@ def make_app(monitor,stop_event=None):
         return web.json_response(dict(days=monitor.energy_history.days(),month=monthly,gpus={uid:m.days for uid,m in monitor.gpu_energy.items()},scope='all_gpus',timezone='Europe/Moscow'))
     async def export(r):
         if r.query.get('type')=='jobs':
-            rows=monitor.store.jobs(search=r.query.get('q',''),status=r.query.get('status',''),port=r.query.get('port',''),start=float(r.query.get('start',0)),end=float(r.query.get('end',time.time()+1)),limit=100000)['items']; fields=['job_id','prompt_id','id','model','source','port','status','created','started','finished','duration_seconds','error']
+            result=await monitor.store.offload(Store.jobs,search=r.query.get('q',''),status=r.query.get('status',''),port=r.query.get('port',''),start=float(r.query.get('start',0)),end=float(r.query.get('end',time.time()+1)),limit=100000)
+            rows=result['items']; fields=['job_id','prompt_id','id','model','source','port','status','created','started','finished','duration_seconds','error']
         else:
-            start,end=bounds(r); rows=monitor.store.points(start,end,r.query.get('gpu'),limit=50000); fields=['ts','uuid','name','load','memory_used','memory_total','temperature','power','cpu','ram_percent']
-        return web.Response(text=csv_text(rows,fields),content_type='text/csv',charset='utf-8',headers={'Content-Disposition':'attachment; filename="gpu-monitor.csv"'})
+            start,end=bounds(r); rows=await monitor.store.offload(Store.points,start,end,r.query.get('gpu'),limit=50000); fields=['ts','uuid','name','load','memory_used','memory_total','temperature','power','cpu','ram_percent']
+        return web.Response(text=await asyncio.to_thread(csv_text,rows,fields),content_type='text/csv',charset='utf-8',headers={'Content-Disposition':'attachment; filename="gpu-monitor.csv"'})
     async def diagnostic(r):
         report=dict(version=VERSION,python=sys.version.split()[0],timestamp=time.time(),channel=CHANNEL,services=[{k:s.get(k) for k in ('online','progress_source')} for s in monitor.cache.get('services',[])],gpu_error=bool(monitor.cache.get('gpu_error')),gpus=[{k:g.get(k) for k in ('name','load','temperature','power')} for g in monitor.cache.get('gpus',[])],database_bytes=(monitor.data_dir/'monitor.sqlite3').stat().st_size)
         return web.json_response(report,headers={'Content-Disposition':'attachment; filename="gpu-monitor-diagnostic.json"'})
-    async def backup(r):
+    def build_backup(store,documents):
         payload=io.BytesIO()
         with zipfile.ZipFile(payload,'w',zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('monitor.sqlite3',monitor.store.backup_bytes())
-            archive.writestr('settings.json',json.dumps(monitor.settings,ensure_ascii=False,indent=2))
-            archive.writestr('daily-energy.json',json.dumps({'days':monitor.energy.days}))
-            for uid,meter in monitor.gpu_energy.items(): archive.writestr('energy-'+uid+'.json',json.dumps({'days':meter.days}))
-        return web.Response(body=payload.getvalue(),content_type='application/zip',headers={'Content-Disposition':'attachment; filename="gpu-monitor-backup.zip"'})
+            archive.writestr('monitor.sqlite3',store.backup_bytes())
+            for name,content in documents.items(): archive.writestr(name,content)
+        return payload.getvalue()
+    backup_lock=asyncio.Lock()
+    async def backup(r):
+        async with backup_lock:
+            documents={'settings.json':json.dumps(monitor.settings,ensure_ascii=False,indent=2),
+                       'daily-energy.json':json.dumps({'days':monitor.energy.days})}
+            for uid,meter in monitor.gpu_energy.items():
+                documents['energy-'+uid+'.json']=json.dumps({'days':meter.days})
+            payload=await monitor.store.offload(build_backup,documents)
+        return web.Response(body=payload,content_type='application/zip',headers={'Content-Disposition':'attachment; filename="gpu-monitor-backup.zip"'})
     async def asset(r):
         port=int(r.query['port'])
         if port not in monitor.settings['ports']: raise ValueError('Неизвестный сервис')

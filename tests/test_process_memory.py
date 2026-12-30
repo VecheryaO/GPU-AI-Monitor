@@ -8,6 +8,31 @@ from process_memory import aggregate_gpu_instances,process_memory_stats
 
 
 class ProcessMemoryTests(unittest.TestCase):
+    def test_queries_reuse_counter_layout_and_close_every_handle(self):
+        import ctypes
+        import process_memory as pm
+        pdh=Mock()
+        pdh.PdhOpenQueryW.return_value=0
+        pdh.PdhAddEnglishCounterW.return_value=0
+        pdh.PdhCollectQueryData.return_value=0
+        sample=pm.Item()
+        sample.name='pid_7_fake'
+        sample.value.value.large=123
+        def fill(handle,fmt,size,count,buf):
+            size._obj.value=ctypes.sizeof(sample)
+            count._obj.value=1
+            if buf is None:return 0x800007D2
+            ctypes.memmove(buf,ctypes.byref(sample),ctypes.sizeof(sample))
+            return 0
+        pdh.PdhGetFormattedCounterArrayW.side_effect=fill
+        with patch('process_memory.os.name','nt'),patch('process_memory._pdh',return_value=pdh),patch('process_memory.time.sleep'),patch('process_memory.ctypes.cast',wraps=ctypes.cast) as cast:
+            for _ in range(10):
+                rows,error=pm.windows_gpu_memory()
+                self.assertIsNone(error)
+                self.assertEqual(rows[7]['gpu_shared_bytes'],123)
+            self.assertEqual({call.args[1] for call in cast.call_args_list},{pm.ItemPointer})
+        self.assertEqual(pdh.PdhCloseQuery.call_count,10)
+
     def test_adapter_luid_preserves_discrete_and_integrated_totals(self):
         data=aggregate_gpu_instances({'gpu_dedicated_bytes':[('pid_7_luid_0x00000000_0x0000ee68_phys_0',10),('pid_7_luid_0x00000000_0x00010508_phys_0',20)]})[7]
         self.assertEqual(data['gpu_by_adapter']['61032']['gpu_dedicated_bytes'],10)

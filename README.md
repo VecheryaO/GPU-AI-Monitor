@@ -2,14 +2,14 @@
 
 Бесплатное приложение для Windows 11 x64. Показывает загрузку NVIDIA GPU, занятую видеопамять, температуру, мощность и локальные ИИ-задачи. Работает без регистрации. Интерфейс на русском языке.
 
-**1.3.0-rc.7 · предварительная версия** · [Скачать EXE для Windows x64](https://github.com/VecheryaO/GPU-AI-Monitor/releases/download/v1.3.0-rc.7/GPU-Monitor-AI-1.3.0-rc.7.exe) · [ZIP и контрольные суммы](https://github.com/VecheryaO/GPU-AI-Monitor/releases/tag/v1.3.0-rc.7) · [Изменения](CHANGELOG.md) · [Сообщить об ошибке](https://github.com/VecheryaO/GPU-AI-Monitor/issues/new/choose)
+**1.3.0-rc.8 · предварительная версия** · [Скачать EXE для Windows x64](https://github.com/VecheryaO/GPU-AI-Monitor/releases/download/v1.3.0-rc.8/GPU-Monitor-AI-1.3.0-rc.8.exe) · [ZIP и контрольные суммы](https://github.com/VecheryaO/GPU-AI-Monitor/releases/tag/v1.3.0-rc.8) · [Изменения](CHANGELOG.md) · [Сообщить об ошибке](https://github.com/VecheryaO/GPU-AI-Monitor/issues/new/choose)
 
 ![Главный экран GPU Monitor AI с показателями видеокарты, сводкой энергии и настройкой ComfyUI](docs/overview.png)
 
 ## Первый запуск
 
 1. В разделе Releases выберите EXE для Windows x64. Для ZIP распакуйте папку целиком и запустите `Start GPU Monitor AI.cmd`. Архив Source code предназначен для сборки из исходников.
-2. Откройте «Обзор». Для показателей NVIDIA нужен драйвер с `nvidia-smi`. Для окна требуются Microsoft Edge WebView2 Runtime и .NET Framework 4.6.2 или новее. Python уже в комплекте. Цифровой подписи у RC7 нет.
+2. Откройте «Обзор». Для показателей NVIDIA нужен драйвер с `nvidia-smi`. Для окна требуются Microsoft Edge WebView2 Runtime и .NET Framework 4.6.2 или новее. Python уже в комплекте. Цифровой подписи у RC8 нет.
 3. Для очереди нажмите «Настроить» и укажите порт своего локального ComfyUI, например `8188`. Несколько портов перечислите через запятую. Пустое поле отключает опрос. Отдельный диспетчер CUDA FIFO необязателен.
 4. Чтобы видеть расходы, нажмите «Указать тариф» и введите цену за кВт·ч и валюту. Энергия измеряется и без тарифа. Ноль означает бесплатное электричество.
 

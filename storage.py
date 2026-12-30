@@ -1,5 +1,6 @@
 """Local durable telemetry, task history and conservative predictions."""
 import csv
+import asyncio
 import hashlib
 import io
 import json
@@ -24,8 +25,13 @@ def signature(graph):
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, worker=False):
         self.path=Path(path)
+        if worker:
+            # Open only an already initialized database. Never migrate it or
+            # checkpoint another connection's WAL when a worker exits.
+            self.db=sqlite3.connect(self.path.resolve().as_uri()+'?mode=rw',uri=True,timeout=3)
+            return
         self.db = sqlite3.connect(path)
         if self.db.execute('PRAGMA user_version').fetchone()[0]>1:
             self.db.close()
@@ -56,6 +62,20 @@ class Store:
         PRAGMA user_version=1;
         ''')
         self.last_prune = 0
+
+    async def offload(self, operation, *args, write=False, **kwargs):
+        def run():
+            other=Store(self.path,worker=True)
+            try:
+                if not write:
+                    # A graph reads minutes and raw samples in two queries.
+                    # Both must see the same snapshot during compaction.
+                    other.db.execute('PRAGMA query_only=ON')
+                    other.db.execute('BEGIN')
+                return operation(other,*args,**kwargs)
+            finally:
+                other.db.close()
+        return await asyncio.to_thread(run)
 
     def begin_session(self):
         key = uuid.uuid4().hex
@@ -88,8 +108,10 @@ class Store:
         for g in gpus:
             self.db.execute('INSERT OR REPLACE INTO samples VALUES(?,?,?)', (ts, g['uuid'], json.dumps(g)))
         self.db.commit()
+
+    async def maintain(self, ts):
         if ts - self.last_prune > 3600:
-            self.prune(ts)
+            await self.offload(Store.prune,ts,write=True)
             self.last_prune = ts
 
     def prune(self, now):
@@ -98,16 +120,26 @@ class Store:
         first = self.db.execute('SELECT MIN(ts) FROM samples WHERE ts<?', (cutoff,)).fetchone()[0]
         if first is not None:
             end = int(min(cutoff, first + 86400)//60)*60
-            buckets = {}
-            for ts, gpu, data in self.db.execute('SELECT ts,gpu,data FROM samples WHERE ts<?', (end,)):
-                buckets.setdefault((int(ts // 60) * 60, gpu), []).append(json.loads(data))
-            for (bucket, gpu), rows in buckets.items():
-                avg = {'uuid': gpu, 'name': rows[-1].get('name'), 'aggregate': True}
-                for field in ('load', 'memory_used', 'memory_total', 'temperature', 'power', 'cpu', 'ram_percent'):
-                    vals = [r[field] for r in rows if isinstance(r.get(field), (int, float))]
-                    avg[field] = statistics.mean(vals) if vals else None
-                self.db.execute('INSERT OR REPLACE INTO minutes VALUES(?,?,?)', (bucket, gpu, json.dumps(avg)))
-            self.db.execute('DELETE FROM samples WHERE ts<?', (end,))
+            # Compact complete minutes in small transactions. A cancelled run
+            # leaves all unprocessed samples available for the next pass.
+            start=int(first//60)*60
+            while start<end:
+                stop=min(start+1800,end)
+                buckets={}
+                for ts,gpu,data in self.db.execute('SELECT ts,gpu,data FROM samples WHERE ts>=? AND ts<? ORDER BY ts',(start,stop)):
+                    buckets.setdefault((int(ts//60)*60,gpu),[]).append(json.loads(data))
+                batch=[]
+                for (bucket,gpu),rows in buckets.items():
+                    avg={'uuid':gpu,'name':rows[-1].get('name'),'aggregate':True}
+                    for field in ('load','memory_used','memory_total','temperature','power','cpu','ram_percent'):
+                        vals=[r[field] for r in rows if isinstance(r.get(field),(int,float))]
+                        avg[field]=statistics.mean(vals) if vals else None
+                    batch.append((bucket,gpu,json.dumps(avg)))
+                if batch:
+                    with self.db:
+                        self.db.executemany('INSERT OR REPLACE INTO minutes VALUES(?,?,?)',batch)
+                        self.db.execute('DELETE FROM samples WHERE ts>=? AND ts<?',(start,stop))
+                start=stop
         self.db.execute('DELETE FROM minutes WHERE bucket<?', (now - 90 * 86400,))
         self.db.execute('DELETE FROM events WHERE ts<?', (now - 90 * 86400,))
         self.db.commit()

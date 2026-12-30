@@ -40,9 +40,10 @@ def run(args):
         previous=json.loads(old.read_text(encoding='utf-8'))
         if previous.get('status')=='running' and psutil.pid_exists(previous.get('watcher_pid',0)):
             raise RuntimeError('An observer is already running in this folder')
-    started=time.time();deadline=started+args.seconds;proc=collector(args.port);previous_pid=proc.pid if proc else None
+    proc=collector(args.port);previous_pid=proc.pid if proc else None
+    started=time.time();origin=time.monotonic();deadline=origin+args.seconds;due=origin
     log=Path(args.log) if args.log else None
-    log_cursor=0;log_inode=None;latencies=[];cpu=[];memory=[];errors=[];error_count=0;restarts=0;max_age=0;last_tick=started;samples=0
+    log_cursor=0;log_inode=None;latencies=[];cpu=[];memory=[];errors=[];error_count=0;restarts=0;max_age=0;last_tick=origin;samples=0
     if log and log.exists():
         initial=log.stat();log_cursor=initial.st_size;log_inode=initial.st_ino
     def record(kind,detail,now):
@@ -53,18 +54,23 @@ def run(args):
             with (folder/'incidents.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps(item,ensure_ascii=False)+'\n')
         except OSError:item['incident_write_failed']=True
     while True:
-        tick=time.time();point=dict(at=stamp(tick));samples+=1
-        if tick-last_tick>max(30,args.interval*3):record('observation_gap',f'{tick-last_tick:.1f} seconds between samples (sleep or watcher pause)',tick)
-        last_tick=tick
+        tick=time.time();clock=time.monotonic();point=dict(at=stamp(tick),elapsed_seconds=clock-origin);samples+=1
+        if clock-last_tick>args.interval*1.5:
+            record('observation_gap',f'{clock-last_tick:.2f} seconds between samples (sleep or watcher pause)',tick)
+        last_tick=clock
         begin=time.perf_counter()
         try:
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(args.url+'/api/status',timeout=5) as r:data=json.load(r)
             elapsed=(time.perf_counter()-begin)*1000;latencies.append(elapsed)
-            age=tick-data['updated'] if data.get('updated') else None
+            age=data.get('sample_age_seconds')
+            if age is None and data.get('updated'):age=time.time()-data['updated']
             if age is not None:max_age=max(max_age,age)
             point.update(api_ms=elapsed,version=data.get('version'),channel=data.get('channel'),sample_age_seconds=age,jobs=len(data.get('jobs',[])),gpu_count=len(data.get('gpus',[])))
             if data.get('app_id')!='ai.gpu-monitor' or data.get('version')!=args.version or data.get('channel','')!=args.channel:record('wrong_application',str((data.get('version'),data.get('channel'))),tick)
-            if age is None or age>15:record('stale_data',age,tick)
+            if age is None or not 0<=age<=15 or data.get('restored_session'):record('stale_data',age,tick)
+            point['gpu_names']=[g.get('name') for g in data.get('gpus',[])]
+            expected=getattr(args,'gpu',None)
+            if expected and expected not in point['gpu_names']:record('gpu_missing',expected,tick)
             for key in ('error','gpu_error'):
                 if data.get(key):record(key,data[key],tick)
         except Exception as e:record('api_unavailable',str(e),tick);point['api_error']=str(e)
@@ -95,9 +101,9 @@ def run(args):
         try:
             with (folder/'samples.jsonl').open('a',encoding='utf-8') as f:f.write(json.dumps(point,ensure_ascii=False)+'\n')
         except OSError as error:record('storage_error',str(error),tick)
-        finished=time.time()>=deadline
-        summary=dict(status='completed' if finished else 'running',watcher_pid=os.getpid(),started_at=stamp(started),expected_finish_at=stamp(deadline),
-            last_sample_at=stamp(tick),elapsed_seconds=time.time()-started,target_seconds=args.seconds,samples=samples,
+        finished=clock>=deadline
+        summary=dict(status='completed' if finished else 'running',watcher_pid=os.getpid(),started_at=stamp(started),expected_finish_at=stamp(tick+deadline-clock),
+            last_sample_at=stamp(tick),elapsed_seconds=clock-origin,target_seconds=args.seconds,samples=samples,
             api_median_ms=statistics.median(latencies) if latencies else None,
             api_p95_ms=sorted(latencies)[min(len(latencies)-1,int(len(latencies)*.95))] if latencies else None,
             max_data_age_seconds=max_age,cpu_average_percent_of_machine=statistics.mean(cpu) if cpu else None,
@@ -109,12 +115,17 @@ def run(args):
             record('storage_error',str(error),tick)
             time.sleep(min(args.interval,5));continue
         if finished:observer_lock.close();return
-        time.sleep(min(args.interval,max(0,deadline-time.time())))
+        due=min(deadline,due+args.interval)
+        if due < clock:
+            record('missed_slot','Sample missed its scheduled interval',tick)
+            due=min(deadline,clock+args.interval)
+        time.sleep(max(0,due-time.monotonic()))
 
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--seconds',type=float,default=86400);p.add_argument('--interval',type=float,default=10);p.add_argument('--output',required=True)
     p.add_argument('--url',default='http://127.0.0.1:8790');p.add_argument('--version',default=VERSION);p.add_argument('--log')
     p.add_argument('--channel',default=CHANNEL)
+    p.add_argument('--gpu',help='Require this exact GPU name in each status response')
     args=p.parse_args()
     if args.seconds<=0 or args.interval<=0:p.error('positive duration and interval required')
     args.port=urlsplit(args.url).port or 80
